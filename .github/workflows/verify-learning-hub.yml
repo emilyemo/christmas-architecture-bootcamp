@@ -45,7 +45,7 @@ jobs:
               const resp=await page.goto(url,{waitUntil:'domcontentloaded',timeout:30000});
               assert.equal(resp.status(),200);
               assert.equal(await page.title(),'Architecture Learning Hub');
-              assert.equal(await page.locator('header .eyebrow').innerText(),'Your personal design studio');
+              assert.equal(await page.locator('header .eyebrow').textContent(),'Your personal design studio');
               assert(!(await page.locator('body').textContent()).includes('Covenant University'));
               assert.equal(await page.evaluate(()=>getComputedStyle(document.body).backgroundColor),'rgb(250, 245, 248)');
               assert.equal(await page.locator('#tabs a').count(),7);
