@@ -45,8 +45,15 @@ jobs:
               const resp=await page.goto(url,{waitUntil:'domcontentloaded',timeout:30000});
               assert.equal(resp.status(),200);
               assert.equal(await page.title(),'Architecture Learning Hub');
+              assert.equal(await page.locator('header .eyebrow').innerText(),'Your personal design studio');
+              assert(!(await page.locator('body').textContent()).includes('Covenant University'));
+              assert.equal(await page.evaluate(()=>getComputedStyle(document.body).backgroundColor),'rgb(250, 245, 248)');
               assert.equal(await page.locator('#tabs a').count(),7);
               for(const id of ['home','setup','phase1','phase2','phase3','phase4','resources'])await go(page,id);
+              await go(page,'home');
+              await page.locator('#home a[href="#setup"]').click();await page.waitForFunction(()=>!document.getElementById('setup').hidden);
+              await go(page,'home');
+              await page.locator('#home a[href="#phase1"]').click();await page.waitForFunction(()=>!document.getElementById('phase1').hidden);
               const dates=await page.locator('.date').allTextContents();
               assert.deepEqual(dates,Array.from({length:14},(_,i)=>'Day '+(i+1)));
               assert.equal(await page.locator('details').count(),14);
@@ -78,22 +85,30 @@ jobs:
               assert.equal(await page.locator('input:checked').count(),0);
               await page.reload();assert.equal(await page.locator('input:checked').count(),0);
               assert.equal(errors.length,0);
-              const links=await page.locator('#resources a').evaluateAll(els=>els.map(e=>({href:e.href,target:e.target,rel:e.rel})));
-              assert.equal(new Set(links.map(l=>l.href)).size,16);
+              const links=await page.locator('main a[href^="https://"]').evaluateAll(els=>els.map(e=>({href:e.href,target:e.target,rel:e.rel})));
+              assert.equal(new Set(links.map(l=>l.href)).size,15);
               for(const l of links){assert(l.href.startsWith('https://'));assert.equal(l.target,'_blank');assert(l.rel.includes('noopener'));}
               console.log('PASS '+name+' | HTTP 200; 7 tabs; 14 lessons; 19 checkboxes; progress persistence; reset/cancel; expand/collapse; print handler and all panels in print; no horizontal overflow or JS errors.');
-              return links.map(x=>x.href);
+              return [...new Set(links.map(x=>x.href))];
             } finally { await browser.close(); }
           }
           (async()=>{
+            const probe=await request.newContext();
+            let ready=false;
+            for(let i=0;i<24;i++){
+              try{const r=await probe.get(url+'?verify='+Date.now(),{timeout:10000});if(r.ok()&&(await r.text()).includes('Your personal design studio')){ready=true;break;}}catch(e){}
+              await new Promise(r=>setTimeout(r,5000));
+            }
+            await probe.dispose();assert(ready,'Updated live site was not deployed in time');
             const results=await Promise.allSettled(checks.map(x=>check(...x)));
             let errors=0;for(let i=0;i<results.length;i++){if(results[i].status==='rejected'){errors++;console.error('FAIL '+checks[i][0]+' '+results[i].reason);}}
             const links=results.find(x=>x.status==='fulfilled')?.value;
             if(links){
               const ctx=await request.newContext({userAgent:'Mozilla/5.0 (compatible; ArchitectureLearningHubLinkCheck)'});
               const results=await Promise.all(links.map(async link=>{try{const response=await ctx.get(link,{timeout:20000,maxRedirects:10,failOnStatusCode:false});let status=response.status();console.log('RESOURCE '+status+' '+link+' -> '+response.url());return status>=200&&status<400;}catch(e){console.log('RESOURCE UNVERIFIED '+link+' | '+e.message);return false;}}));
-              console.log('RESOURCE SUMMARY: '+results.filter(Boolean).length+'/16 reachable with HTTP 2xx/3xx');
+              console.log('RESOURCE SUMMARY: '+results.filter(Boolean).length+'/15 reachable with HTTP 2xx/3xx');
               await ctx.dispose();
+              if(results.some(x=>!x))errors++;
             }
             if(errors)process.exitCode=1;
           })().catch(e=>{console.error(e);process.exit(1)});
