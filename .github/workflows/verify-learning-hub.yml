@@ -1,0 +1,101 @@
+name: Architecture Learning Hub browser verification
+on:
+  push:
+    paths:
+      - '.github/workflows/verify-learning-hub.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  verify:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 12
+    steps:
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: Install browser test tools
+        run: |
+          npm install --no-save playwright@1.58.2
+          npx playwright install --with-deps chromium webkit
+      - name: Verify public learning hub
+        run: |
+          cat > verify.cjs <<'JS'
+          const { chromium, webkit, devices, request } = require('playwright');
+          const assert = require('node:assert/strict');
+          const url = 'https://emilyemo.github.io/christmas-architecture-bootcamp/';
+          const checks = [
+            ['iPhone (WebKit emulation)', webkit, devices['iPhone 13']],
+            ['Android phone (Chromium emulation)', chromium, devices['Pixel 7']],
+            ['iPad (WebKit emulation)', webkit, devices['iPad (gen 7)']],
+            ['Desktop (Chromium)', chromium, {viewport:{width:1440,height:900}}]
+          ];
+          const go = async (page,id) => {
+            await page.locator('#tabs a[href="#'+id+'"]').click();
+            await page.waitForFunction(id=>!document.getElementById(id).hidden,id);
+            assert.equal(await page.locator('main section[id]:visible').count(),1);
+            assert.equal(await page.locator('#tabs a[aria-current="page"]').getAttribute('href'),'#'+id);
+            assert(await page.evaluate(()=>document.documentElement.scrollWidth<=window.innerWidth+1));
+          };
+          async function check(name,engine,options){
+            const browser=await engine.launch({headless:true}); 
+            try {
+              const page=await browser.newPage(options);
+              const errors=[]; page.on('pageerror',err=>errors.push(err.message));
+              const resp=await page.goto(url,{waitUntil:'domcontentloaded',timeout:30000});
+              assert.equal(resp.status(),200);
+              assert.equal(await page.title(),'Architecture Learning Hub');
+              assert.equal(await page.locator('#tabs a').count(),7);
+              for(const id of ['home','setup','phase1','phase2','phase3','phase4','resources'])await go(page,id);
+              const dates=await page.locator('.date').allTextContents();
+              assert.deepEqual(dates,Array.from({length:14},(_,i)=>'Day '+(i+1)));
+              assert.equal(await page.locator('details').count(),14);
+              for(let phase=1;phase<=4;phase++){
+                await go(page,'phase'+phase);
+                const cards=page.locator('#phase'+phase+' details');
+                for(let i=0;i<await cards.count();i++){
+                  const card=cards.nth(i);
+                  await card.locator('summary').click();assert(await card.evaluate(el=>el.open));
+                  const check=card.locator('input');await check.check();assert(await check.isChecked());
+                  await card.locator('summary').click();assert(!(await card.evaluate(el=>el.open)));
+                }
+              }
+              assert((await page.locator('#status').innerText()).includes('14 of 14'));
+              const portfolio=page.locator('#phase4 input:not(.day)');
+              assert.equal(await portfolio.count(),5);
+              for(let i=0;i<5;i++)await portfolio.nth(i).check();
+              await page.reload();assert.equal(await page.locator('input:checked').count(),19);
+              assert((await page.locator('#status').innerText()).includes('14 of 14'));
+              await page.locator('#expand').click();assert.equal(await page.locator('details[open]').count(),14);
+              await page.locator('#collapse').click();assert.equal(await page.locator('details[open]').count(),0);
+              await page.evaluate(()=>{window.print=()=>{window.printCalled=true}});
+              await page.locator('#print').click();assert(await page.evaluate(()=>window.printCalled));
+              await page.emulateMedia({media:'print'});assert.equal(await page.locator('main section[id]:visible').count(),7);
+              await page.emulateMedia({media:'screen'});
+              page.once('dialog',d=>d.dismiss());await page.locator('#reset').click();
+              assert.equal(await page.locator('input:checked').count(),19);
+              page.once('dialog',d=>d.accept());await page.locator('#reset').click();
+              assert.equal(await page.locator('input:checked').count(),0);
+              await page.reload();assert.equal(await page.locator('input:checked').count(),0);
+              assert.equal(errors.length,0);
+              const links=await page.locator('#resources a').evaluateAll(els=>els.map(e=>({href:e.href,target:e.target,rel:e.rel})));
+              assert.equal(new Set(links.map(l=>l.href)).size,16);
+              for(const l of links){assert(l.href.startsWith('https://'));assert.equal(l.target,'_blank');assert(l.rel.includes('noopener'));}
+              console.log('PASS '+name+' | HTTP 200; 7 tabs; 14 lessons; 19 checkboxes; progress persistence; reset/cancel; expand/collapse; print handler and all panels in print; no horizontal overflow or JS errors.');
+              return links.map(x=>x.href);
+            } finally { await browser.close(); }
+          }
+          (async()=>{
+            const results=await Promise.allSettled(checks.map(x=>check(...x)));
+            let errors=0;for(let i=0;i<results.length;i++){if(results[i].status==='rejected'){errors++;console.error('FAIL '+checks[i][0]+' '+results[i].reason);}}
+            const links=results.find(x=>x.status==='fulfilled')?.value;
+            if(links){
+              const ctx=await request.newContext({userAgent:'Mozilla/5.0 (compatible; ArchitectureLearningHubLinkCheck)'});
+              const results=await Promise.all(links.map(async link=>{try{const response=await ctx.get(link,{timeout:20000,maxRedirects:10,failOnStatusCode:false});let status=response.status();console.log('RESOURCE '+status+' '+link+' -> '+response.url());return status>=200&&status<400;}catch(e){console.log('RESOURCE UNVERIFIED '+link+' | '+e.message);return false;}}));
+              console.log('RESOURCE SUMMARY: '+results.filter(Boolean).length+'/16 reachable with HTTP 2xx/3xx');
+              await ctx.dispose();
+            }
+            if(errors)process.exitCode=1;
+          })().catch(e=>{console.error(e);process.exit(1)});
+          JS
+          node verify.cjs
